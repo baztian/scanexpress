@@ -931,11 +931,39 @@ def _build_paperless_task_url(task_id: str) -> str:
 
 def _normalize_paperless_task_payload(task_id: str, task_payload: dict | None) -> dict:
     task_payload = task_payload if isinstance(task_payload, dict) else {}
+    task_status = task_payload.get("status")
+    if isinstance(task_status, str):
+        task_status = task_status.upper()
+
+    result_data = task_payload.get("result_data")
+    result_data = result_data if isinstance(result_data, dict) else {}
     related_document = task_payload.get("related_document")
+    if related_document is None and task_status == "SUCCESS":
+        document_ids = task_payload.get("related_document_ids")
+        if isinstance(document_ids, list):
+            related_document = next(
+                (value for value in document_ids if str(value).isdigit() and int(value) > 0),
+                None,
+            )
+        if related_document is None:
+            document_id = result_data.get("document_id")
+            if str(document_id).isdigit() and int(document_id) > 0:
+                related_document = document_id
     if related_document is not None:
         related_document = str(related_document)
 
     result = task_payload.get("result")
+    if result is None:
+        document_id = result_data.get("document_id")
+        duplicate_id = result_data.get("duplicate_of")
+        if str(document_id).isdigit() and int(document_id) > 0:
+            result = f"Success. New document id {document_id} created"
+        elif result_data.get("reason"):
+            result = result_data["reason"]
+        elif str(duplicate_id).isdigit() and int(duplicate_id) > 0:
+            result = f"Not consuming: It is a duplicate of document #{duplicate_id}"
+        elif result_data.get("error_message"):
+            result = result_data["error_message"]
     if result is not None:
         result = str(result)
 
@@ -944,13 +972,15 @@ def _normalize_paperless_task_payload(task_id: str, task_payload: dict | None) -
         date_done = str(date_done)
 
     task_file_name = task_payload.get("task_file_name")
+    if task_file_name is None and isinstance(task_payload.get("input_data"), dict):
+        task_file_name = task_payload["input_data"].get("filename")
     if task_file_name is not None:
         task_file_name = str(task_file_name)
 
     return {
         "status": "ok",
         "task_id": task_id,
-        "task_status": task_payload.get("status"),
+        "task_status": task_status,
         "related_document": related_document,
         "result": result,
         "date_done": date_done,
@@ -1618,19 +1648,21 @@ def get_paperless_task_status(task_id: str):
         username = _resolve_request_username()
         payload = _fetch_paperless_task_status(task_id, username)
         task_status = payload.get("task_status")
-        is_terminal = task_status in {"SUCCESS", "FAILURE"}
+        is_terminal = task_status in {"SUCCESS", "FAILURE", "REVOKED"}
+        updates = {
+            "task_status": task_status,
+            "result_text": payload.get("result"),
+            "related_document": payload.get("related_document"),
+            "is_polling": not is_terminal,
+            "last_error": None,
+            "poll_failure_count": 0,
+        }
+        if payload.get("task_file_name"):
+            updates["file_name"] = payload["task_file_name"]
         _upsert_recent_upload_for_user(
             username,
             task_id,
-            {
-                "task_status": task_status,
-                "result_text": payload.get("result"),
-                "related_document": payload.get("related_document"),
-                "file_name": payload.get("task_file_name"),
-                "is_polling": not is_terminal,
-                "last_error": None,
-                "poll_failure_count": 0,
-            },
+            updates,
         )
         return jsonify(payload), 200
     except LookupError:

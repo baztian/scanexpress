@@ -641,6 +641,70 @@ class ApiPaperlessTaskTests(unittest.TestCase):
         self.assertIsNone(payload["related_document"])
 
     @patch("app.requests.get")
+    def test_v10_task_response_updates_history_and_stops_polling(self, mock_requests_get):
+        config = Mock()
+        config.get_default_user.return_value = "alice"
+        config.get_paperless_base_url.return_value = "http://paperless"
+        config.get_user_token.return_value = "secret-token"
+        task_id = "task-v10"
+        scan_app._upsert_recent_upload_for_user("alice", task_id, {"file_name": "original.pdf"})
+        response = Mock(status_code=200)
+        response.json.return_value = {"results": [{
+            "task_id": task_id,
+            "status": "success",
+            "input_data": {"filename": "Offer.pdf"},
+            "result_data": {"document_id": 21},
+            "related_document_ids": [21],
+        }]}
+        mock_requests_get.return_value = response
+
+        with patch("app.get_config_manager", return_value=config):
+            result = self.client.get(f"/api/paperless/tasks/{task_id}")
+            history = self.client.get("/api/recent-uploads").get_json()["recent_uploads"][0]
+
+        self.assertEqual(result.status_code, 200)
+        payload = result.get_json()
+        self.assertEqual(payload["task_status"], "SUCCESS")
+        self.assertEqual(payload["related_document"], "21")
+        self.assertEqual(payload["result"], "Success. New document id 21 created")
+        self.assertEqual(payload["task_file_name"], "Offer.pdf")
+        self.assertEqual(history["related_document"], "21")
+        self.assertFalse(history["is_polling"])
+
+    def test_v10_normalization_handles_results_and_missing_fields(self):
+        cases = [
+            ({"status": "failure", "result_data": {"error_message": "OCR failed"}}, "FAILURE", "OCR failed", None),
+            ({"status": "failure", "result_data": {"duplicate_of": 42}, "related_document_ids": [42]}, "FAILURE", "Not consuming: It is a duplicate of document #42", None),
+            ({"status": "revoked", "result_data": {"reason": "Cancelled"}}, "REVOKED", "Cancelled", None),
+            ({"status": "started", "input_data": None, "result_data": None, "related_document_ids": []}, "STARTED", None, None),
+            ({"status": "success", "result_data": {"document_id": 22}, "related_document_ids": []}, "SUCCESS", "Success. New document id 22 created", "22"),
+            ({"status": "success", "result_data": [], "related_document_ids": [None, "bad", 23]}, "SUCCESS", None, "23"),
+        ]
+        for task, status, result, document in cases:
+            with self.subTest(task=task):
+                payload = scan_app._normalize_paperless_task_payload("task", task)
+                self.assertEqual(payload["task_status"], status)
+                self.assertEqual(payload["result"], result)
+                self.assertEqual(payload["related_document"], document)
+
+    @patch("app.requests.get")
+    def test_missing_filename_does_not_replace_existing_history_filename(self, mock_requests_get):
+        config = Mock()
+        config.get_default_user.return_value = "alice"
+        config.get_paperless_base_url.return_value = "http://paperless"
+        config.get_user_token.return_value = "secret-token"
+        scan_app._upsert_recent_upload_for_user("alice", "task", {"file_name": "original.pdf"})
+        response = Mock(status_code=200)
+        response.json.return_value = [{"task_id": "task", "status": "revoked"}]
+        mock_requests_get.return_value = response
+        with patch("app.get_config_manager", return_value=config):
+            self.client.get("/api/paperless/tasks/task")
+            history = self.client.get("/api/recent-uploads").get_json()["recent_uploads"][0]
+        self.assertEqual(history["file_name"], "original.pdf")
+        self.assertEqual(history["task_status"], "REVOKED")
+        self.assertFalse(history["is_polling"])
+
+    @patch("app.requests.get")
     def test_get_paperless_task_status_returns_not_found_when_task_list_empty(self, mock_requests_get):
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"

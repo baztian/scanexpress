@@ -10,9 +10,34 @@ if (!modeFilePath) {
 
 let fakePaperlessServer;
 let paperlessUploadDelayMs = 0;
+let paperlessTaskPolls = 0;
 
 test.beforeAll(async () => {
   fakePaperlessServer = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/api/tasks/?task_id=task-v10") {
+      paperlessTaskPolls += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results: [{
+        task_id: "task-v10",
+        status: "success",
+        input_data: { filename: "Offer.pdf" },
+        result_data: { document_id: 21 },
+        related_document_ids: [21],
+      }] }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/tasks/?task_id=task-v10-failure") {
+      paperlessTaskPolls += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results: [{
+        task_id: "task-v10-failure",
+        status: "failure",
+        input_data: {},
+        result_data: { error_message: "OCR failed" },
+        related_document_ids: [],
+      }] }));
+      return;
+    }
     if (req.method === "POST" && req.url === "/api/documents/post_document/") {
       req.on("data", () => {});
       req.on("end", () => {
@@ -386,6 +411,58 @@ test("recent uploads shows task polling transition and success document link", a
   const successLink = page.locator("#recentUploadsBody tr a").first();
   await expect(successLink).toHaveAttribute("href", "http://127.0.0.1:18089/documents/21");
   await expect(successLink).toHaveAttribute("target", "_blank");
+});
+
+test("Paperless v10 task shows result and document and stops polling", async ({ page }) => {
+  paperlessTaskPolls = 0;
+  await page.route("**/api/recent-uploads", async (route) => {
+    await route.fulfill({ json: { status: "ok", recent_uploads: [{
+      task_id: "task-v10", task_status: "started", is_polling: true,
+    }] } });
+  });
+  await page.goto("/");
+  const row = page.locator("#recentUploadsBody tr").first();
+  await expect(row).toContainText("SUCCESS");
+  await expect(row).toContainText("Success. New document id 21 created");
+  await expect(row).toContainText("Offer.pdf");
+  await expect(row.locator("a")).toHaveAttribute("href", "http://127.0.0.1:18089/documents/21");
+  await page.waitForTimeout(2500);
+  expect(paperlessTaskPolls).toBe(1);
+});
+
+test("Paperless v10 failure shows the error and stops polling", async ({ page }) => {
+  paperlessTaskPolls = 0;
+  await page.route("**/api/recent-uploads", async (route) => {
+    await route.fulfill({ json: { status: "ok", recent_uploads: [{
+      task_id: "task-v10-failure", task_status: "started", is_polling: true,
+      file_name: "original.pdf",
+    }] } });
+  });
+  await page.goto("/");
+  const row = page.locator("#recentUploadsBody tr").first();
+  await expect(row).toContainText("FAILURE");
+  await expect(row).toContainText("OCR failed");
+  await expect(row).toContainText("original.pdf");
+  await expect(row.locator("a")).toHaveCount(0);
+  await page.waitForTimeout(2500);
+  expect(paperlessTaskPolls).toBe(1);
+});
+
+test("restored revoked tasks do not resume polling", async ({ page }) => {
+  let polls = 0;
+  await page.route("**/api/recent-uploads", async (route) => {
+    await route.fulfill({ json: { status: "ok", recent_uploads: [{
+      task_id: "revoked-task", task_status: "revoked", is_polling: false,
+    }] } });
+  });
+  await page.route("**/api/paperless/tasks/revoked-task", async (route) => {
+    polls += 1;
+    await route.abort();
+  });
+  await page.goto("/");
+  await expect(page.locator("#recentUploadsBody tr").first()).toContainText("revoked");
+  await page.waitForTimeout(500);
+  expect(polls).toBe(0);
 });
 
 test("recent uploads records permanent upload timeout as failure", async ({ page }) => {

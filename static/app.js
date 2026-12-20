@@ -33,7 +33,7 @@ let completionFlashDeviceName = null;
 const PAPERLESS_POLL_INTERVAL_MS = 2000;
 const PAPERLESS_MAX_RETRY_INTERVAL_MS = 15000;
 const MAX_RECENT_UPLOADS = 10;
-const PAPERLESS_TERMINAL_STATUSES = new Set(["SUCCESS", "FAILURE"]);
+const PAPERLESS_TERMINAL_STATUSES = new Set(["SUCCESS", "FAILURE", "REVOKED"]);
 const recentPaperlessTasks = [];
 const paperlessPollTimers = new Map();
 const BASE62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -417,7 +417,7 @@ function normalizeRecentUploadEntryFromServer(rawEntry) {
     resultText: typeof rawEntry?.result_text === "string" ? rawEntry.result_text : null,
     relatedDocumentId,
     documentUrl: buildDocumentUrl(relatedDocumentId),
-    isPolling: rawEntry?.is_polling === true || !PAPERLESS_TERMINAL_STATUSES.has(taskStatus),
+    isPolling: rawEntry?.is_polling === true || !PAPERLESS_TERMINAL_STATUSES.has(taskStatus.toUpperCase()),
     lastError: typeof rawEntry?.last_error === "string" ? rawEntry.last_error : null,
     lastUpdatedAt: Number.isFinite(Number(rawEntry?.last_updated_at))
       ? Number(rawEntry.last_updated_at)
@@ -597,7 +597,7 @@ async function pollPaperlessTask(taskId) {
     }
 
     const nextTaskStatus = payload?.task_status ?? "unknown";
-    const isTerminalStatus = PAPERLESS_TERMINAL_STATUSES.has(nextTaskStatus);
+    const isTerminalStatus = PAPERLESS_TERMINAL_STATUSES.has(String(nextTaskStatus).toUpperCase());
     const relatedDocumentId = payload?.related_document ? String(payload.related_document) : null;
     const nextEntry = upsertRecentTaskEntry(taskId, {
       taskStatus: nextTaskStatus,
