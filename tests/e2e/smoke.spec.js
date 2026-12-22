@@ -3,17 +3,23 @@ const http = require("http");
 const { promises: fs } = require("fs");
 
 const modeFilePath = process.env.SCANEXPRESS_FAKE_SCAN_MODE_FILE;
+const e2eDataDir = process.env.SCANEXPRESS_DATA_DIR;
 
 if (!modeFilePath) {
   throw new Error("SCANEXPRESS_FAKE_SCAN_MODE_FILE must be set for e2e tests.");
+}
+if (!e2eDataDir) {
+  throw new Error("SCANEXPRESS_DATA_DIR must be set for e2e tests.");
 }
 
 let fakePaperlessServer;
 let paperlessUploadDelayMs = 0;
 let paperlessTaskPolls = 0;
+let createdPaperlessMetadata = {};
 
 test.beforeAll(async () => {
   fakePaperlessServer = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1:18089");
     if (req.method === "GET" && req.url === "/api/tasks/?task_id=task-v10") {
       paperlessTaskPolls += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -38,7 +44,55 @@ test.beforeAll(async () => {
       }] }));
       return;
     }
-    if (req.method === "POST" && req.url === "/api/documents/post_document/") {
+    const metadataLists = {
+      "/api/tags/": [
+        { id: 1, name: "Personal" },
+        { id: 2, name: "Education" },
+      ],
+      "/api/correspondents/": [
+        { id: 21, name: "School" },
+      ],
+      "/api/document_types/": [
+        { id: 11, name: "Certificate" },
+      ],
+      "/api/storage_paths/": [
+        { id: 31, name: "Personal documents" },
+      ],
+    };
+
+    if (req.method === "GET" && metadataLists[url.pathname]) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        results: [...metadataLists[url.pathname], ...(createdPaperlessMetadata[url.pathname] || [])],
+        next: null,
+      }));
+      return;
+    }
+
+    if (
+      req.method === "POST"
+      && ["/api/tags/", "/api/correspondents/", "/api/document_types/", "/api/storage_paths/"].includes(url.pathname)
+    ) {
+      let body = "";
+      req.on("data", (chunk) => { body += chunk; });
+      req.on("end", () => {
+        const payload = body ? JSON.parse(body) : {};
+        if (url.pathname === "/api/storage_paths/" && !payload.path) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ path: ["This field is required."] }));
+          return;
+        }
+        const created = createdPaperlessMetadata[url.pathname] || [];
+        const item = { id: 99 + created.length, name: payload.name || "Created" };
+        if (url.pathname === "/api/storage_paths/") item.path = payload.path;
+        createdPaperlessMetadata[url.pathname] = [...created, item];
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(item));
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/documents/post_document/") {
       req.on("data", () => {});
       req.on("end", () => {
         setTimeout(() => {
@@ -75,6 +129,8 @@ test.afterAll(async () => {
 
 test.beforeEach(async () => {
   paperlessUploadDelayMs = 0;
+  createdPaperlessMetadata = {};
+  await fs.rm(e2eDataDir, { recursive: true, force: true });
   await fs.writeFile(modeFilePath, "success", "utf-8");
 });
 
@@ -271,86 +327,267 @@ test("switching device while scan is running enables Start Scan for other device
   await expect(scanButton).toBeEnabled();
 });
 
-test("switching to another device during upload re-enables Start Scan", async ({ page }) => {
-  paperlessUploadDelayMs = 4000;
-
+test("scan is saved as Pending, reviewed, and explicitly submitted", async ({ page }) => {
   await page.goto("/");
+  await page.locator('input[name="deviceConfig"][value="flatbed"]').check();
+  await page.getByLabel("Filename").fill("school-certificate");
+  await page.getByRole("button", { name: "Start Scan" }).click();
 
-  const scanButton = page.getByRole("button", { name: "Start Scan" });
-  const flatbedRadio = page.locator('input[name="deviceConfig"][value="flatbed"]');
+  await expect(page.locator("#statusText")).toContainText("Scan saved to Pending");
 
-  await scanButton.click();
-  await expect(scanButton).toBeDisabled();
-  await expect(page.locator("#statusText")).toHaveText(/Status: uploading \(.+\)/);
+  await page.getByRole("link", { name: "Review Pending" }).click();
+  await expect(page.getByRole("heading", { name: "Pending scans" })).toBeVisible();
+  await expect(page.locator(".pending-queue-item")).toHaveCount(1);
+  await expect(page.locator("#pendingPosition")).toHaveText("1 / 1");
+  await expect(page.locator("#pendingStateBadge")).toHaveText("ready");
+  await expect(page.locator("#historyRows .history-state")).toHaveText("Ready for review");
+  await expect(page.locator("#pendingPreview")).toHaveAttribute("src", /\/api\/pending\/.+\/file/);
 
-  await flatbedRadio.check();
-  await expect(flatbedRadio).toBeChecked();
-  await expect(scanButton).toBeEnabled();
-  await expect(page.locator("#statusText")).toHaveText(/^Status: ok \(.+\)$/);
+  await page.locator("#pendingTitle").fill("School Certificate - 2002");
+  await page.locator("#pendingDocumentDate").fill("2002-06-10");
+  await page.locator("#pendingDocumentType").selectOption("11");
+  await page.locator("#pendingCorrespondent").selectOption("21");
+  await page.locator("#pendingStoragePath").selectOption("31");
+  await page.locator("#pendingTags").selectOption(["1", "2"]);
+
+  await page.getByRole("button", { name: "Save metadata" }).click();
+  await expect(page.locator("#pendingStatus")).toHaveText("Metadata saved.");
+
+  await page.getByRole("button", { name: "Submit to Paperless" }).click();
+  await expect(page.locator("#pendingStateBadge")).toHaveText("submitted");
+  await expect(page.locator("#pendingStatus")).toContainText("Document ID: 4242");
+
+  await expect(page.locator("#historyRows tr")).toHaveCount(1);
+  await expect(page.locator("#historyRows tr")).toContainText("School Certificate - 2002");
+  await expect(page.locator("#historyRows .history-state")).toHaveText("Imported");
+  await expect(page.locator("#historyRows tr")).toContainText("4242");
+
+  // Imported scans leave the editable queue but remain in history.
+  await page.reload();
+  await expect(page.locator(".pending-queue-item")).toHaveCount(0);
+  await expect(page.locator("#historyRows .history-state")).toHaveText("Imported");
+  await page.locator("#refreshHistoryButton").click();
+  await expect(page.locator("#historyRows tr")).toContainText("School Certificate - 2002");
 });
 
-test("stale status response from previous device does not disable switched device", async ({ page }) => {
-  paperlessUploadDelayMs = 9000;
-  let fakeStatusCalls = 0;
-  let emulateFakeBusy = false;
-
-  await page.route("**/api/scan/status**", async (route) => {
-    const url = new URL(route.request().url());
-    const deviceName = url.searchParams.get("device_name");
-
-    if (deviceName === "fake") {
-      if (emulateFakeBusy) {
-        fakeStatusCalls += 1;
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          status: "ok",
-          in_progress: emulateFakeBusy,
-          username: "test",
-          device_name: "fake",
-          device_id: "fake-device",
-          scanimage_device_name: "fake-device",
-          device_lock_id: "fake-device",
-        }),
-      });
-      return;
-    }
-
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        status: "ok",
-        in_progress: false,
-        username: "test",
-        device_name: "flatbed",
-        device_id: "flatbed-device",
-        scanimage_device_name: "flatbed-device",
-        device_lock_id: "flatbed-device",
-      }),
-    });
-  });
-
+test("Creating Paperless metadata keeps unsaved Pending fields and creates folder-like storage path", async ({ page, request }) => {
   await page.goto("/");
+  await page.locator('input[name="deviceConfig"][value="flatbed"]').check();
+  await page.getByRole("button", { name: "Start Scan" }).click();
+  await expect(page.locator("#statusText")).toContainText("Scan saved to Pending");
+  await page.getByRole("link", { name: "Review Pending" }).click();
 
-  const scanButton = page.getByRole("button", { name: "Start Scan" });
-  const flatbedRadio = page.locator('input[name="deviceConfig"][value="flatbed"]');
+  await page.locator("#pendingTitle").fill("Unsaved diploma draft");
+  await page.locator("#pendingDocumentDate").fill("2026-10-15");
+  await page.locator("#pendingDocumentType").selectOption("11");
+  await page.locator("#pendingCorrespondent").selectOption("21");
+  await page.locator("#pendingStoragePath").selectOption("31");
+  await page.locator("#pendingTags").selectOption(["1", "2"]);
 
-  await scanButton.click();
-  await expect(page.locator("#statusText")).toHaveText(/Status: uploading \(.+\)/);
-  fakeStatusCalls = 0;
-  emulateFakeBusy = true;
-  await expect.poll(() => fakeStatusCalls).toBeGreaterThan(0);
+  const assertDraft = async () => {
+    await expect(page.locator("#pendingTitle")).toHaveValue("Unsaved diploma draft");
+    await expect(page.locator("#pendingDocumentDate")).toHaveValue("2026-10-15");
+    await expect(page.locator("#pendingDocumentType")).toHaveValue("11");
+    await expect(page.locator("#pendingTags option:checked")).toHaveCount(3);
+  };
 
-  await flatbedRadio.check();
-  await expect(flatbedRadio).toBeChecked();
-  await expect(scanButton).toBeEnabled();
+  page.once("dialog", (dialog) => dialog.accept("New tag"));
+  await page.locator('[data-kind="tags"]').click();
+  await expect(page.locator("#pendingTags option:checked")).toHaveCount(3);
+  await assertDraft();
 
-  await page.waitForTimeout(2500);
-  await expect(scanButton).toBeEnabled();
+  page.once("dialog", (dialog) => dialog.accept("New correspondent"));
+  await page.locator('[data-kind="correspondents"]').click();
+  await expect(page.locator("#pendingCorrespondent")).toHaveValue("99");
+  await assertDraft();
+
+  const storagePrompts = ["Agricultural/Receipts", "Agricultural/Receipts/{{ created_year }}/{{ title }}"];
+  const acceptStoragePrompt = (dialog) => dialog.accept(storagePrompts.shift());
+  page.on("dialog", acceptStoragePrompt);
+  await page.locator('[data-kind="storage_paths"]').click();
+  page.off("dialog", acceptStoragePrompt);
+
+  await expect(page.locator("#pendingStoragePath")).toHaveValue("99");
+  await expect(page.locator("#pendingCorrespondent")).toHaveValue("99");
+  await assertDraft();
+
+  const metadata = await request.get("/api/paperless/metadata");
+  const options = await metadata.json();
+  expect(metadata.ok()).toBeTruthy();
+  expect(options.storage_paths).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 99, name: "Agricultural/Receipts" }),
+  ]));
+  expect(createdPaperlessMetadata["/api/storage_paths/"][0].path)
+    .toBe("Agricultural/Receipts/{{ created_year }}/{{ title }}");
+
+  // The draft should not be persisted until the owner chooses Save.
+  const list = await (await request.get("/api/pending")).json();
+  expect(list.pending[0].metadata.title).not.toBe("Unsaved diploma draft");
+});
+
+test("Pending review can discard a bad scan from the queue", async ({ page, request }) => {
+  await page.goto("/");
+  await page.locator('input[name="deviceConfig"][value="flatbed"]').check();
+  await page.getByLabel("Filename").fill("bad-scan");
+  await page.getByRole("button", { name: "Start Scan" }).click();
+  await expect(page.locator("#statusText")).toContainText("Scan saved to Pending");
+
+  await page.getByRole("link", { name: "Review Pending" }).click();
+  await expect(page.locator(".pending-queue-item")).toHaveCount(1);
+
+  const previewSrc = await page.locator("#pendingPreview").getAttribute("src");
+  const pendingId = previewSrc.match(/\/api\/pending\/([^/]+)\/file/)?.[1];
+  expect(pendingId).toBeTruthy();
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.type()).toBe("confirm");
+    expect(dialog.message()).toContain("permanently removes the local PDF");
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "Discard scan" }).click();
+
+  await expect(page.locator(".pending-queue-item")).toHaveCount(0);
+  await expect(page.locator("#pendingEmptyState")).toBeVisible();
+  await expect(page.locator("#pendingQueueSummary")).toHaveText("0 Pending documents");
+
+  const pending = await request.get("/api/pending");
+  expect(pending.ok()).toBeTruthy();
+  const pendingPayload = await pending.json();
+  expect(pendingPayload.pending).toHaveLength(0);
+
+  const removedFile = await request.get(`/api/pending/${pendingId}/file`);
+  expect(removedFile.status()).toBe(404);
+});
+
+test("Document session keeps pages until Finish and creates one Pending PDF", async ({ request }) => {
+  const first = await request.post("/api/scan-session/document-page", {
+    data: { device_name: "flatbed" },
+  });
+  expect(first.ok()).toBeTruthy();
+  let payload = await first.json();
+  expect(payload.session.logical_state).toBe("DOCUMENT_OPEN");
+  expect(payload.session.page_count).toBe(1);
+
+  const second = await request.post("/api/scan-session/document-page", {
+    data: { device_name: "flatbed" },
+  });
+  expect(second.ok()).toBeTruthy();
+  payload = await second.json();
+  expect(payload.session.logical_state).toBe("DOCUMENT_OPEN");
+  expect(payload.session.page_count).toBe(2);
+
+  const beforeFinish = await request.get("/api/scan-session");
+  const beforePayload = await beforeFinish.json();
+  expect(beforePayload.logical_state).toBe("DOCUMENT_OPEN");
+
+  const finish = await request.post("/api/scan-session/finish", {
+    data: { filename_base: "two-page-document" },
+  });
+  expect(finish.ok()).toBeTruthy();
+  const finishPayload = await finish.json();
+  expect(finishPayload.logical_state).toBe("IDLE");
+  expect(finishPayload.page_count).toBe(2);
+  expect(finishPayload.pending.page_count).toBe(2);
+
+  const afterFinish = await request.get("/api/scan-session");
+  const afterPayload = await afterFinish.json();
+  expect(afterPayload.logical_state).toBe("IDLE");
+  expect(afterPayload.session).toBeNull();
+
+  const pending = await request.get("/api/pending");
+  const pendingPayload = await pending.json();
+  expect(pendingPayload.pending).toHaveLength(1);
+  expect(pendingPayload.pending[0].page_count).toBe(2);
+  expect(pendingPayload.pending[0].metadata.title).toBe("two-page-document");
+});
+
+test("Batch session creates independent Pending items and applies shared metadata", async ({ request }) => {
+  const first = await request.post("/api/scan-session/batch-item", {
+    data: { device_name: "flatbed" },
+  });
+  expect(first.ok()).toBeTruthy();
+  const firstPayload = await first.json();
+  expect(firstPayload.session.logical_state).toBe("BATCH_OPEN");
+  expect(firstPayload.pending.sequence).toBe(1);
+
+  const second = await request.post("/api/scan-session/batch-item", {
+    data: { device_name: "flatbed" },
+  });
+  expect(second.ok()).toBeTruthy();
+  const secondPayload = await second.json();
+  expect(secondPayload.session.item_count).toBe(2);
+  expect(secondPayload.pending.sequence).toBe(2);
+  expect(secondPayload.pending.id).not.toBe(firstPayload.pending.id);
+  expect(secondPayload.pending.session_id).toBe(firstPayload.pending.session_id);
+
+  const firstId = firstPayload.pending.id;
+  const secondId = secondPayload.pending.id;
+
+  const firstMetadataResponse = await request.patch(`/api/pending/${firstId}/metadata`, {
+    data: {
+      title: "Photo one",
+      document_date: "2026-10-14",
+      document_type_id: 11,
+      correspondent_id: 21,
+      storage_path_id: 31,
+      tag_ids: [1, 2],
+    },
+  });
+  expect(firstMetadataResponse.ok()).toBeTruthy();
+
+  const secondMetadataResponse = await request.patch(`/api/pending/${secondId}/metadata`, {
+    data: {
+      title: "Photo two",
+      document_date: null,
+      document_type_id: null,
+      correspondent_id: null,
+      storage_path_id: null,
+      tag_ids: [],
+    },
+  });
+  expect(secondMetadataResponse.ok()).toBeTruthy();
+
+  const apply = await request.post(`/api/pending/${firstId}/apply-metadata`, {
+    data: { scope: "remaining" },
+  });
+  expect(apply.ok()).toBeTruthy();
+  const applyPayload = await apply.json();
+  expect(applyPayload.updated_count).toBe(1);
+
+  const secondAfter = await request.get(`/api/pending/${secondId}`);
+  const secondAfterPayload = await secondAfter.json();
+  expect(secondAfterPayload.pending.metadata.title).toBe("Photo two");
+  expect(secondAfterPayload.pending.metadata.document_type_id).toBe(11);
+  expect(secondAfterPayload.pending.metadata.tag_ids).toEqual([1, 2]);
+
+  const finish = await request.post("/api/scan-session/finish", { data: {} });
+  expect(finish.ok()).toBeTruthy();
+  const finishPayload = await finish.json();
+  expect(finishPayload.logical_state).toBe("IDLE");
+  expect(finishPayload.item_count).toBe(2);
+
+  const pending = await request.get("/api/pending");
+  const pendingPayload = await pending.json();
+  expect(pendingPayload.pending).toHaveLength(2);
+  const sequences = pendingPayload.pending.map((item) => item.sequence).sort();
+  expect(sequences).toEqual([1, 2]);
+});
+
+test("scan session rejects switching between Document and Batch before Finish", async ({ request }) => {
+  const document = await request.post("/api/scan-session/document-page", {
+    data: { device_name: "flatbed" },
+  });
+  expect(document.ok()).toBeTruthy();
+
+  const batch = await request.post("/api/scan-session/batch-item", {
+    data: { device_name: "flatbed" },
+  });
+  expect(batch.status()).toBe(409);
+  const batchPayload = await batch.json();
+  expect(batchPayload.message).toContain("Document session is already open");
+
+  const finish = await request.post("/api/scan-session/finish", { data: {} });
+  expect(finish.ok()).toBeTruthy();
 });
 
 test("recent uploads shows task polling transition and success document link", async ({ page }) => {
