@@ -50,7 +50,7 @@ One-time app install:
 
     sudo mkdir -p /opt/scanexpress
     sudo chown "$USER":"$USER" /opt/scanexpress
-    git clone https://github.com/Sxara242/scanexpress /opt/scanexpress
+    git clone https://github.com/baztian/scanexpress /opt/scanexpress
     cd /opt/scanexpress
     python3 -m venv --system-site-packages .venv
     source .venv/bin/activate
