@@ -1,0 +1,26 @@
+# Start captures a batch item; Stop finishes the batch. ScanExpress maps these
+# targets to actions in SCANEXPRESS_HARDWARE_TARGET_MAP.
+device scanexpress_canon_dr {
+    filter = "^canon_dr.*"
+    desc = "ScanExpress Canon DR buttons"
+
+    action scanexpress_start {
+        filter = "^start$"
+        numerical-trigger {
+            from-value = 0
+            to-value = 1
+        }
+        desc = "Capture document"
+        script = "/usr/local/lib/scanexpress/scanbd-action-bridge.sh"
+    }
+
+    action scanexpress_stop {
+        filter = "^stop$"
+        numerical-trigger {
+            from-value = 0
+            to-value = 1
+        }
+        desc = "Finish batch"
+        script = "/usr/local/lib/scanexpress/scanbd-action-bridge.sh"
+    }
+}

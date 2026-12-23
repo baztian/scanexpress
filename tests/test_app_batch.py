@@ -385,101 +385,66 @@ class PaperlessTimeoutTests(unittest.TestCase):
 
 
 class ApiPayloadTests(unittest.TestCase):
+    def _pending_stub(self, pending_id: str = "pending-123") -> dict:
+        return {"id": pending_id, "state": "ready"}
+
     @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.create_pending_document")
     @patch("app._convert_tiffs_to_pdf", return_value=3)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_includes_device_identifiers_in_success_payload(
-        self, _mock_run_scan, _mock_convert, _mock_upload, mock_monotonic
+    def test_process_scan_creates_pending_payload_with_device_identifiers(
+        self, _mock_run_scan, _mock_convert, mock_create_pending, mock_monotonic
     ):
-        mock_monotonic.side_effect = [10.0, 11.0, 14.0, 20.0, 22.5, 23.0]
+        mock_monotonic.side_effect = [10.0, 11.0, 14.0, 20.0]
+        mock_create_pending.return_value = self._pending_stub()
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.get_active_device_name.return_value = "brother-bw"
         fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
+        fake_config_manager.get_filename_template.return_value = None
 
         with patch("app.get_config_manager", return_value=fake_config_manager):
             result = scan_app._process_scan()
 
         self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["pending_document_id"], "pending-123")
+        self.assertEqual(result["pending_state"], "ready")
+        self.assertIsNone(result["paperless_task_id"])
         self.assertEqual(result["device_name"], "brother-bw")
         self.assertEqual(result["device_id"], "BrotherADS2200:libusb:001:002")
         self.assertEqual(result["scanimage_device_name"], "BrotherADS2200:libusb:001:002")
         self.assertEqual(
             result["timing_metrics"],
             {
-                "total_seconds": 13.0,
+                "total_seconds": 10.0,
                 "scan_seconds": 3.0,
-                "paperless_seconds": 2.5,
+                "paperless_seconds": 0.0,
                 "scan_seconds_per_page": 1.0,
-                "paperless_seconds_per_page": 0.833,
+                "paperless_seconds_per_page": 0.0,
             },
         )
-        self.assertIn("total=13.0s", result["message"])
-        self.assertIn("scan=3.0s", result["message"])
-        self.assertIn("paperless=2.5s", result["message"])
-        self.assertIn("scan_per_page=1.0s", result["message"])
-        self.assertIn("paperless_per_page=0.833s", result["message"])
-
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242, "task_id": "task-123"})
-    @patch("app._convert_tiffs_to_pdf", return_value=1)
-    @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_includes_paperless_task_id_from_object_response(
-        self, _mock_run_scan, _mock_convert, _mock_upload, mock_monotonic
-    ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
-        fake_config_manager = Mock()
-        fake_config_manager.get_default_user.return_value = "alice"
-        fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
-
-        with patch("app.get_config_manager", return_value=fake_config_manager):
-            result = scan_app._process_scan()
-
-        self.assertEqual(result["paperless_task_id"], "task-123")
-
-    @patch("app.time.monotonic")
-    @patch(
-        "app._upload_pdf_to_paperless",
-        return_value={"raw_response": "cf13eea8-5c7a-40b8-aac8-bd8bdc315769"},
-    )
-    @patch("app._convert_tiffs_to_pdf", return_value=1)
-    @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_includes_paperless_task_id_from_raw_uuid_response(
-        self, _mock_run_scan, _mock_convert, _mock_upload, mock_monotonic
-    ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
-        fake_config_manager = Mock()
-        fake_config_manager.get_default_user.return_value = "alice"
-        fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
-
-        with patch("app.get_config_manager", return_value=fake_config_manager):
-            result = scan_app._process_scan()
-
-        self.assertEqual(result["paperless_task_id"], "cf13eea8-5c7a-40b8-aac8-bd8bdc315769")
+        self.assertIn("Scan saved to Pending", result["message"])
+        mock_create_pending.assert_called_once()
 
     @patch("app.random.randint", return_value=1714)
     @patch("app.time.time", return_value=1730000000.0)
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.time.monotonic", side_effect=[10.0, 11.0, 12.0, 13.0])
+    @patch("app.create_pending_document", return_value={"id": "pending-1", "state": "ready"})
     @patch("app._convert_tiffs_to_pdf", return_value=1)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_generates_default_filename_when_filename_base_is_omitted(
+    def test_process_scan_generates_default_pending_filename(
         self,
         _mock_run_scan,
         _mock_convert,
-        mock_upload,
-        mock_monotonic,
+        mock_create_pending,
+        _mock_monotonic,
         _mock_time,
         _mock_randint,
     ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
+        fake_config_manager.get_device_id.return_value = "scanner-1"
         fake_config_manager.get_filename_template.return_value = None
 
         with patch("app.get_config_manager", return_value=fake_config_manager):
@@ -488,21 +453,22 @@ class ApiPayloadTests(unittest.TestCase):
         self.assertRegex(result["filename_base"], r"^scan_[0-9A-Za-z]+$")
         self.assertTrue(result["filename_base"].endswith("rE"))
         self.assertEqual(result["filename"], f"{result['filename_base']}.pdf")
-        upload_pdf_path = mock_upload.call_args.args[0]
-        self.assertEqual(upload_pdf_path.name, result["filename"])
+        self.assertEqual(
+            mock_create_pending.call_args.kwargs["original_filename"],
+            result["filename"],
+        )
 
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.time.monotonic", side_effect=[10.0, 11.0, 12.0, 13.0])
+    @patch("app.create_pending_document", return_value={"id": "pending-2", "state": "ready"})
     @patch("app._convert_tiffs_to_pdf", return_value=1)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_normalizes_filename_base_and_deduplicates_pdf_extension(
-        self, _mock_run_scan, _mock_convert, mock_upload, mock_monotonic
+    def test_process_scan_normalizes_filename_base_for_pending_document(
+        self, _mock_run_scan, _mock_convert, mock_create_pending, _mock_monotonic
     ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
+        fake_config_manager.get_device_id.return_value = "scanner-1"
         fake_config_manager.get_filename_template.return_value = None
 
         with patch("app.get_config_manager", return_value=fake_config_manager):
@@ -510,57 +476,30 @@ class ApiPayloadTests(unittest.TestCase):
 
         self.assertEqual(result["filename_base"], "invoice_2026")
         self.assertEqual(result["filename"], "invoice_2026.pdf")
-        upload_pdf_path = mock_upload.call_args.args[0]
-        self.assertEqual(upload_pdf_path.name, "invoice_2026.pdf")
+        self.assertEqual(
+            mock_create_pending.call_args.kwargs["title"],
+            "invoice_2026",
+        )
 
     @patch("app.random.randint", return_value=2267)
     @patch("app.time.time", return_value=1730000001.0)
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.time.monotonic", side_effect=[10.0, 11.0, 12.0, 13.0])
+    @patch("app.create_pending_document", return_value={"id": "pending-3", "state": "ready"})
     @patch("app._convert_tiffs_to_pdf", return_value=1)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
     def test_process_scan_uses_configured_filename_template(
         self,
         _mock_run_scan,
         _mock_convert,
-        _mock_upload,
-        mock_monotonic,
+        _mock_create_pending,
+        _mock_monotonic,
         _mock_time,
         _mock_randint,
     ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
-        fake_config_manager.get_filename_template.return_value = "inbox_{base62_id}"
-
-        with patch("app.get_config_manager", return_value=fake_config_manager):
-            result = scan_app._process_scan()
-
-        self.assertRegex(result["filename_base"], r"^inbox_[0-9A-Za-z]+$")
-        self.assertTrue(result["filename_base"].endswith("Az"))
-
-    @patch("app.random.randint", return_value=2267)
-    @patch("app.time.time", return_value=1730000001.0)
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
-    @patch("app._convert_tiffs_to_pdf", return_value=1)
-    @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_uses_configured_scan_uuid_template(
-        self,
-        _mock_run_scan,
-        _mock_convert,
-        _mock_upload,
-        mock_monotonic,
-        _mock_time,
-        _mock_randint,
-    ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
-        fake_config_manager = Mock()
-        fake_config_manager.get_default_user.return_value = "alice"
-        fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
+        fake_config_manager.get_device_id.return_value = "scanner-1"
         fake_config_manager.get_filename_template.return_value = "inbox_{scan_uuid}"
 
         with patch("app.get_config_manager", return_value=fake_config_manager):
@@ -568,34 +507,6 @@ class ApiPayloadTests(unittest.TestCase):
 
         self.assertRegex(result["filename_base"], r"^inbox_[0-9A-Za-z]+$")
         self.assertTrue(result["filename_base"].endswith("Az"))
-
-    @patch("app.random.randint", return_value=1714)
-    @patch("app.time.time", return_value=1730000000.0)
-    @patch("app.time.monotonic")
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
-    @patch("app._convert_tiffs_to_pdf", return_value=1)
-    @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_process_scan_falls_back_to_default_template_when_configured_template_invalid(
-        self,
-        _mock_run_scan,
-        _mock_convert,
-        _mock_upload,
-        mock_monotonic,
-        _mock_time,
-        _mock_randint,
-    ):
-        mock_monotonic.side_effect = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
-        fake_config_manager = Mock()
-        fake_config_manager.get_default_user.return_value = "alice"
-        fake_config_manager.get_active_device_name.return_value = "brother-bw"
-        fake_config_manager.get_device_id.return_value = "BrotherADS2200:libusb:001:002"
-        fake_config_manager.get_filename_template.return_value = "inbox"
-
-        with patch("app.get_config_manager", return_value=fake_config_manager):
-            result = scan_app._process_scan()
-
-        self.assertRegex(result["filename_base"], r"^scan_[0-9A-Za-z]+$")
-        self.assertTrue(result["filename_base"].endswith("rE"))
 
 
 class ApiPaperlessTaskTests(unittest.TestCase):
@@ -933,10 +844,10 @@ class ApiDeviceConfigurationTests(unittest.TestCase):
             {"mode": "Color", "resolution": "300"},
         )
 
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.create_pending_document", return_value={"id": "pending-route-1", "state": "ready"})
     @patch("app._convert_tiffs_to_pdf", return_value=1)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_post_scan_uses_requested_device_name(self, _mock_run_scan, _mock_convert, _mock_upload):
+    def test_post_scan_uses_requested_device_name(self, _mock_run_scan, _mock_convert, _mock_pending):
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.list_user_devices.return_value = ["brother-bw", "brother-color"]
@@ -987,10 +898,10 @@ class ApiDeviceConfigurationTests(unittest.TestCase):
         self.assertEqual(payload["status"], "error")
         self.assertEqual(payload["message"], "Filename cannot be empty")
 
-    @patch("app._upload_pdf_to_paperless", return_value={"id": 4242})
+    @patch("app.create_pending_document", return_value={"id": "pending-route-2", "state": "ready"})
     @patch("app._convert_tiffs_to_pdf", return_value=1)
     @patch("app._run_scan_command", return_value=[Path("/tmp/scan_output1.tiff")])
-    def test_post_scan_returns_filename_metadata(self, _mock_run_scan, _mock_convert, _mock_upload):
+    def test_post_scan_returns_filename_metadata(self, _mock_run_scan, _mock_convert, _mock_pending):
         fake_config_manager = Mock()
         fake_config_manager.get_default_user.return_value = "alice"
         fake_config_manager.list_user_devices.return_value = ["brother-bw"]
@@ -1290,6 +1201,20 @@ class StartupValidationTests(unittest.TestCase):
 
         scan_app._validate_startup_configuration(fake_config_manager)
 
+    def test_validate_startup_configuration_requires_secret_in_production(self):
+        fake_config_manager = Mock()
+        fake_config_manager.get_default_user.return_value = "alice"
+        fake_config_manager.get_global.return_value = None
+
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(RuntimeError) as context:
+                scan_app._validate_startup_configuration(
+                    fake_config_manager, production=True
+                )
+
+        self.assertIn("production", str(context.exception))
+        self.assertIn("secret_key", str(context.exception))
+
 
 class ApiScanLockTests(unittest.TestCase):
     def setUp(self):
@@ -1486,6 +1411,87 @@ class FakeProcess:
     def kill(self):
         self.was_killed = True
         self.is_complete = True
+
+
+class HardwareEventDispatchTests(unittest.TestCase):
+    def test_hardware_document_event_uses_phase2_document_capture(self):
+        fake_config_manager = Mock()
+        fake_config_manager.get_default_user.return_value = "alice"
+
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "app.get_config_manager", return_value=fake_config_manager
+        ), patch(
+            "app._capture_session_item",
+            return_value={"status": "ok", "action": "document-page"},
+        ) as mock_capture:
+            result = scan_app._dispatch_hardware_event(
+                {"action": "document", "target": "5", "source": "scanbd"}
+            )
+
+        self.assertEqual(result["action"], "document-page")
+        mock_capture.assert_called_once_with(
+            "document",
+            requested_device_name=None,
+            username="alice",
+        )
+
+    def test_hardware_batch_event_can_use_explicit_hardware_user_and_device(self):
+        fake_config_manager = Mock()
+
+        with patch.dict(
+            "os.environ",
+            {
+                "SCANEXPRESS_HARDWARE_USERNAME": "scanner-owner",
+                "SCANEXPRESS_HARDWARE_DEVICE": "lide400",
+            },
+            clear=True,
+        ), patch(
+            "app.get_config_manager", return_value=fake_config_manager
+        ), patch(
+            "app._capture_session_item",
+            return_value={"status": "ok", "action": "batch-item"},
+        ) as mock_capture:
+            result = scan_app._dispatch_hardware_event(
+                {"action": "batch", "target": "2", "source": "scanbd"}
+            )
+
+        self.assertEqual(result["action"], "batch-item")
+        mock_capture.assert_called_once_with(
+            "batch",
+            requested_device_name="lide400",
+            username="scanner-owner",
+        )
+
+    def test_hardware_finish_event_is_state_machine_finish(self):
+        fake_config_manager = Mock()
+        fake_config_manager.get_default_user.return_value = "alice"
+
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "app.get_config_manager", return_value=fake_config_manager
+        ), patch(
+            "app._finish_active_scan_session",
+            return_value={"status": "ok", "logical_state": "IDLE"},
+        ) as mock_finish:
+            result = scan_app._dispatch_hardware_event(
+                {"action": "finish", "target": "6", "source": "scanbd"}
+            )
+
+        self.assertEqual(result["logical_state"], "IDLE")
+        mock_finish.assert_called_once_with(username="alice")
+
+    def test_hardware_event_fails_closed_without_user_identity(self):
+        fake_config_manager = Mock()
+        fake_config_manager.get_default_user.return_value = None
+
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "app.get_config_manager", return_value=fake_config_manager
+        ):
+            with self.assertRaises(RuntimeError) as context:
+                scan_app._dispatch_hardware_event(
+                    {"action": "document", "target": "5", "source": "scanbd"}
+                )
+
+        self.assertIn("SCANEXPRESS_HARDWARE_USERNAME", str(context.exception))
 
 
 if __name__ == "__main__":

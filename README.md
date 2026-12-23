@@ -15,6 +15,22 @@ For local development setup, Playwright e2e smoke tests, and iterative deploymen
 
 For current production UI requirements and acceptance criteria, see [docs/UI_FINALIZATION_SPEC.md](docs/UI_FINALIZATION_SPEC.md).
 
+## Scanner Manager fork status
+
+This fork is evolving ScanExpress into the physical-button and Pending-review
+workflow described in `docs/SCANNER_MANAGER_MASTER_SPEC.md`.
+
+The reference production deployment uses a systemd-managed Gunicorn process
+bound to loopback on port 8010. The service template initializes persistent state under
+`/var/lib/scanexpress` before startup. Set a real `secret_key` (or
+`SCANEXPRESS_SECRET_KEY`) before production startup; the WSGI entry point
+fails closed when it is missing.
+
+Captured Pending documents and the SQLite state database belong in the
+configured data directory, never in the Git working tree.
+
+Phase work is developed on feature branches and merged only after CI passes.
+
 ## Server Installation
 
 Use this section for one-time server setup. Use the development guide for iterative update workflows.
@@ -23,12 +39,12 @@ Prerequisites:
 
 - Server has scanner drivers/tools installed and can run `scanimage`.
 - Python 3 with venv support is available.
-- `python3-pil` package is installed on the server.
+- Pillow is installed through `requirements.txt`; a system `python3-pil` package is not required for the venv.
 
 Install required system packages:
 
     sudo apt update
-    sudo apt install -y python3-venv python3-pil
+    sudo apt install -y python3-venv
 
 One-time app install:
 
@@ -50,6 +66,14 @@ Create service account and group:
 
     sudo groupadd --system scanexpress
     sudo useradd --system --gid scanexpress --create-home --home /var/lib/scanexpress --shell /usr/sbin/nologin scanexpress
+
+For physical-button deployments, the reference service runs the process with
+primary group `scanner` so the scanbd user/group can reach the local Unix
+event socket, while retaining `scanexpress` as a supplementary group for
+reading the protected configuration file.
+
+For physical-button installation, verification, and scanner-specific examples, see
+[scanbd deployment](docs/SCANBD_DEPLOYMENT.md).
 
 Create config file from sample:
 
@@ -117,6 +141,9 @@ ScanExpress requires `global.default_user` to be set for normal UI operation.
     sudo systemctl daemon-reload
     sudo systemctl restart scanexpress
 
+For a user service, use `systemctl --user daemon-reload` and
+`systemctl --user restart scanexpress` instead.
+
 Practical Unix shell example to generate a strong random secret:
 
     openssl rand -base64 48 | tr -d '\n'
@@ -141,9 +168,13 @@ Install service from `scanexpress.service.template`:
     sudo systemctl enable --now scanexpress
     sudo systemctl status scanexpress --no-pager
 
+This example installs a system service. For a service managed by your user
+account, keep an unedited copy of the template and configure one user-service
+drop-in as described in the [development guide](docs/DEVELOPMENT.md#systemd-user-service).
+
 Quick validation:
 
-    curl -sS -X POST http://127.0.0.1:8000/api/scan
+    curl -sS -X POST http://127.0.0.1:8010/api/scan
     sudo journalctl -u scanexpress -n 80 --no-pager
 
 ## Backend Scan + Upload Configuration

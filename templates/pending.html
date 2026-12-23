@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pending scans - ScanExpress</title>
+    <link rel="stylesheet" href="/static/app.css" />
+    <link rel="stylesheet" href="/static/pending.css" />
+  </head>
+  <body>
+    <main class="app-shell pending-shell">
+      <header class="app-header">
+        <div class="app-header-main">
+          <h1>Pending scans</h1>
+          <p class="subtitle">Review captured PDFs, set Paperless metadata, then submit explicitly.</p>
+        </div>
+        <div class="pending-header-actions">
+          <a class="header-link" href="/">Scan</a>
+          <span class="header-username">{{ resolved_username or 'Unknown user' }}</span>
+        </div>
+      </header>
+
+      <section class="pending-layout">
+        <aside class="panel pending-queue-panel" aria-label="Pending scan queue">
+          <div class="pending-queue-heading">
+            <h2 class="panel-title">Queue</h2>
+            <button id="refreshPendingButton" type="button" class="secondary-button">Refresh</button>
+          </div>
+          <p id="pendingQueueSummary" class="muted-label">Loading…</p>
+          <div id="pendingQueue" class="pending-queue"></div>
+        </aside>
+
+        <section class="panel pending-review-panel">
+          <div id="pendingEmptyState" class="pending-empty">
+            No Pending document selected.
+          </div>
+
+          <div id="pendingReview" hidden>
+            <div class="pending-review-toolbar">
+              <div>
+                <strong id="pendingPosition">0 / 0</strong>
+                <span id="pendingStateBadge" class="pending-state-badge">ready</span>
+              </div>
+              <div class="pending-navigation">
+                <button id="previousPendingButton" type="button" class="secondary-button">Previous</button>
+                <button id="nextPendingButton" type="button" class="secondary-button">Next</button>
+              </div>
+            </div>
+
+            <iframe id="pendingPreview" class="pending-preview" title="Pending PDF preview"></iframe>
+
+            <div class="pending-file-actions">
+              <span id="pendingFileSummary"></span>
+              <div class="pending-file-action-buttons">
+                <a id="pendingDownloadLink" class="secondary-link" href="#">Download original PDF</a>
+                <button id="discardPendingButton" type="button" class="discard-button">Discard scan</button>
+              </div>
+            </div>
+
+            <form id="pendingMetadataForm" class="pending-form">
+              <label>
+                <span>Title</span>
+                <input id="pendingTitle" type="text" autocomplete="off" />
+              </label>
+
+              <label>
+                <span>Document date</span>
+                <input id="pendingDocumentDate" type="date" />
+              </label>
+
+              <div class="metadata-row">
+                <label>
+                  <span>Document Type</span>
+                  <select id="pendingDocumentType"></select>
+                </label>
+                <button type="button" class="create-metadata-button" data-kind="document_types">+ Create</button>
+              </div>
+
+              <div class="metadata-row">
+                <label>
+                  <span>Correspondent</span>
+                  <select id="pendingCorrespondent"></select>
+                </label>
+                <button type="button" class="create-metadata-button" data-kind="correspondents">+ Create</button>
+              </div>
+
+              <div class="metadata-row">
+                <label>
+                  <span>Storage Path (Paperless folder)</span>
+                  <select id="pendingStoragePath"></select>
+                </label>
+                <button type="button" class="create-metadata-button" data-kind="storage_paths">+ Create</button>
+              </div>
+
+              <div class="metadata-row metadata-row-tags">
+                <label>
+                  <span>Tags</span>
+                  <select id="pendingTags" multiple size="8"></select>
+                </label>
+                <button type="button" class="create-metadata-button" data-kind="tags">+ Create</button>
+              </div>
+
+              <div class="pending-form-actions">
+                <button id="saveMetadataButton" type="submit" class="secondary-button">Save metadata</button>
+                <button id="applyRemainingButton" type="button" class="secondary-button">Apply to remaining</button>
+                <button id="applyAllButton" type="button" class="secondary-button">Apply to all in batch</button>
+                <button id="submitPendingButton" type="button" class="primary-button">Submit to Paperless</button>
+              </div>
+            </form>
+
+            <p id="pendingStatus" class="pending-status" role="status"></p>
+          </div>
+        </section>
+      </section>
+
+      <section class="panel pending-history-panel" aria-label="Recent scan history">
+        <div class="pending-queue-heading">
+          <div>
+            <h2 class="panel-title">Recent scan history</h2>
+            <p class="muted-label">Read-only status history. Imported documents remain in Paperless.</p>
+          </div>
+          <button id="refreshHistoryButton" type="button" class="secondary-button">Refresh history</button>
+        </div>
+        <p id="historySummary" class="muted-label" role="status">Loading history…</p>
+        <div id="historyTableWrapper" class="history-table-wrapper" hidden>
+          <table class="history-table">
+            <thead>
+              <tr><th scope="col">Document</th><th scope="col">Status</th><th scope="col">Last change (UTC)</th><th scope="col">Paperless ID</th></tr>
+            </thead>
+            <tbody id="historyRows"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+    <script src="/static/pending.js"></script>
+  </body>
+</html>
