@@ -72,6 +72,9 @@ primary group `scanner` so the scanbd user/group can reach the local Unix
 event socket, while retaining `scanexpress` as a supplementary group for
 reading the protected configuration file.
 
+For physical-button installation, verification, and scanner-specific examples, see
+[scanbd deployment](docs/SCANBD_DEPLOYMENT.md).
+
 Create config file from sample:
 
     sudo cp /opt/scanexpress/scanexpress.sample.conf /etc/scanexpress.conf
@@ -138,6 +141,9 @@ ScanExpress requires `global.default_user` to be set for normal UI operation.
     sudo systemctl daemon-reload
     sudo systemctl restart scanexpress
 
+For a user service, use `systemctl --user daemon-reload` and
+`systemctl --user restart scanexpress` instead.
+
 Practical Unix shell example to generate a strong random secret:
 
     openssl rand -base64 48 | tr -d '\n'
@@ -161,6 +167,10 @@ Install service from `scanexpress.service.template`:
     sudo systemctl daemon-reload
     sudo systemctl enable --now scanexpress
     sudo systemctl status scanexpress --no-pager
+
+This example installs a system service. For a service managed by your user
+account, keep an unedited copy of the template and configure one user-service
+drop-in as described in the [development guide](docs/DEVELOPMENT.md#systemd-user-service).
 
 Quick validation:
 

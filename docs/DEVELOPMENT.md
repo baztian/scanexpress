@@ -100,6 +100,11 @@ On desktop (run from repo root):
       --exclude 'test-results' \
       ./ deploy@<server-host>:/opt/scanexpress/
 
+If the scanbd bridge is installed under `/usr/local/lib/scanexpress`, this
+command does not update it. Reinstall both the bridge and
+`scanbd_event_adapter.py` there when either source file changes. See the
+[scanbd deployment guide](SCANBD_DEPLOYMENT.md#2-install-the-shared-adapter).
+
 On production server:
 
     cd /opt/scanexpress
@@ -120,16 +125,99 @@ Template file: `scanexpress.service.template`.
 
 Install/bootstrap steps are documented in `README.md`.
 
-### If code path differs
+### systemd user service
 
-Edit unit values (`WorkingDirectory`, `ExecStart`, optional `Environment`) in:
+For a service managed by your own user account, install an unchanged copy of
+the template as the base unit. This is separate from the system-service unit
+in `/etc/systemd/system`. The template is a snapshot: compare and deliberately
+update the copy when the repository template changes.
 
-    sudo systemctl edit --full scanexpress
+For a new installation, first check that the destination does not already
+contain a service you need. Then copy the template:
 
-Then reload and restart:
+    mkdir -p ~/.config/systemd/user
+    install -m 644 /opt/scanexpress/scanexpress.service.template ~/.config/systemd/user/scanexpress.service
+    systemctl --user daemon-reload
 
-    sudo systemctl daemon-reload
-    sudo systemctl restart scanexpress
+`install` overwrites the destination. Do not run it over an existing unit
+without reviewing and backing up that unit and its drop-ins first.
+
+Keep user-specific settings in one drop-in, rather than editing the base unit:
+
+    systemctl --user edit scanexpress.service
+
+This opens `~/.config/systemd/user/scanexpress.service.d/override.conf`. The
+following starting point adapts the system-service template for a user service.
+Replace the config and data paths with your existing paths if they differ:
+
+    [Service]
+    User=
+    Group=
+    SupplementaryGroups=
+    Environment="SCANEXPRESS_CONFIG_FILE=%h/.config/scanexpress/scanexpress.conf"
+    Environment="SCANEXPRESS_DATA_DIR=%h/.local/share/scanexpress"
+    Environment="SCANEXPRESS_HARDWARE_SOCKET="
+
+    [Install]
+    WantedBy=
+    WantedBy=default.target
+
+The empty identity settings clear the system-service account and group; the
+user manager runs the service as its own user. `%h` expands to that user's
+home directory. Select the existing data directory to retain Pending documents
+and database state; do not silently switch to a new directory. The template's
+secure-cookie setting is appropriate for HTTPS. Override it with
+`Environment="SCANEXPRESS_SECURE_COOKIES=0"` only for an intentional plain-HTTP
+deployment.
+
+The example disables hardware events until they are configured. If physical
+buttons are already in use, replace the empty socket setting with the existing
+hardware settings in the same `override.conf` before restarting. The
+[scanbd deployment guide](SCANBD_DEPLOYMENT.md#4-configure-the-scanexpress-service-and-socket)
+describes the socket, device profile, and target map. A user service normally
+cannot share its private runtime directory with scanbd; follow that guide for
+the shared socket directory.
+
+The `[Install]` override replaces the template's system-oriented
+`multi-user.target` with the user manager's `default.target`. After reviewing
+the effective settings, enable and start the user service:
+
+    systemctl --user daemon-reload
+    systemctl --user enable scanexpress.service
+    systemctl --user start scanexpress.service
+    systemctl --user status scanexpress.service --no-pager
+
+The service starts with the user manager; starting without a login session
+requires separately configuring user lingering. If a service was previously
+enabled, inspect its existing links before changing them.
+
+For an existing customized unit, back up the base unit and all drop-ins first.
+Move its user-service settings into `override.conf` before replacing the base
+with the unedited template. If a separate `hardware.conf` exists, copy its
+settings into the same `override.conf` and verify the resulting configuration
+before removing the duplicate. Drop-ins are applied in lexical order, so
+conflicting assignments can otherwise override one another. Confirm that
+`override.conf` itself contains every required setting; the service working
+while both files exist does not prove that the older file is redundant.
+
+Inspect the active base, drop-ins, identity, and environment with:
+
+    systemctl --user daemon-reload
+    systemctl --user show scanexpress -p FragmentPath -p DropInPaths -p User -p Group -p SupplementaryGroups -p Environment
+
+The environment output can contain sensitive values; redact them before
+sharing it. After removing a verified duplicate, reload and inspect the
+settings again. Restart only after checking paths, data access, and socket
+permissions. Do not restart while a scan is in progress.
+
+### System service and alternate paths
+
+For a system service, use `sudo systemctl edit scanexpress` to create a
+drop-in instead of editing the installed base unit. For either service type,
+override `WorkingDirectory` and the executable paths if the application is not
+installed under `/opt/scanexpress`. Reset `ExecStart=` or `ExecStartPre=` in
+the drop-in before supplying replacement commands. Reload the appropriate
+systemd manager and restart the service after reviewing the changes.
 
 ## Quick Validation Commands on Production Server
 
